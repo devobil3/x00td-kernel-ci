@@ -1,0 +1,49 @@
+diff --git a/drivers/net/can/usb/peak_usb/pcan_usb_pro.c b/drivers/net/can/usb/peak_usb/pcan_usb_pro.c
+index caa99f4..7ff6715 100644
+--- a/drivers/net/can/usb/peak_usb/pcan_usb_pro.c
++++ b/drivers/net/can/usb/peak_usb/pcan_usb_pro.c
+@@ -127,7 +127,7 @@ static u8 *pcan_msg_init_empty(struct pcan_usb_pro_msg *pm,
+ /*
+  * add one record to a message being built
+  */
+-static int pcan_msg_add_rec(struct pcan_usb_pro_msg *pm, u8 id, ...)
++static int pcan_msg_add_rec(struct pcan_usb_pro_msg *pm, unsigned int id, ...)
+ {
+ 	int len, i;
+ 	u8 *pc;
+diff --git a/drivers/staging/rtl8188eu/Kconfig b/drivers/staging/rtl8188eu/Kconfig
+index 3f8c655..47589ba 100644
+--- a/drivers/staging/rtl8188eu/Kconfig
++++ b/drivers/staging/rtl8188eu/Kconfig
+@@ -1,7 +1,6 @@
+ config R8188EU
+ 	tristate "Realtek RTL8188EU Wireless LAN NIC driver"
+ 	depends on WLAN && USB && CFG80211
+-	depends on m
+ 	select WIRELESS_EXT
+ 	select WEXT_PRIV
+ 	select LIB80211
+diff --git a/fs/notify/fanotify/fanotify.c b/fs/notify/fanotify/fanotify.c
+index 139e5a3..28552f8 100644
+--- a/fs/notify/fanotify/fanotify.c
++++ b/fs/notify/fanotify/fanotify.c
+@@ -146,6 +146,7 @@ struct fanotify_event_info *fanotify_alloc_event(struct fsnotify_group *group,
+ 						 const struct path *path)
+ {
+ 	struct fanotify_event_info *event = NULL;
++	struct mem_cgroup *old_memcg;
+ 	gfp_t gfp = GFP_KERNEL_ACCOUNT;
+ 
+ 	/*
+diff --git a/include/linux/sunrpc/clnt.h b/include/linux/sunrpc/clnt.h
+index d5d8afc..c96a256 100644
+--- a/include/linux/sunrpc/clnt.h
++++ b/include/linux/sunrpc/clnt.h
+@@ -50,6 +50,7 @@ struct rpc_clnt {
+ 	struct rpc_iostats *	cl_metrics;	/* per-client statistics */
+ 
+ 	unsigned int		cl_softrtry : 1,/* soft timeouts */
++				cl_softerr  : 1,/* return ETIMEDOUT on soft timeouts */
+ 				cl_discrtry : 1,/* disconnect before retry */
+ 				cl_noretranstimeo: 1,/* No retransmit timeouts */
+ 				cl_autobind : 1,/* use getport() */

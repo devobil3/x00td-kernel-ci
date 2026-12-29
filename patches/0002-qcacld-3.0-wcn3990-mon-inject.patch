@@ -1,8 +1,23 @@
 diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
-index ca3ab9b..e98a6e8 100644
+index ca3ab9b..d34c29e 100644
 --- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
 +++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
-@@ -24183,6 +24183,80 @@ void hdd_send_update_owe_info_event(struct hdd_adapter *adapter,
+@@ -16139,6 +16139,14 @@ static int __wlan_hdd_cfg80211_change_iface(struct wiphy *wiphy,
+ 	if (errno)
+ 		return errno;
+ 
++#ifdef FEATURE_MONITOR_MODE_SUPPORT
++	if (adapter->device_mode == QDF_MONITOR_MODE &&
++	    type == NL80211_IFTYPE_MONITOR) {
++		ndev->ieee80211_ptr->iftype = NL80211_IFTYPE_MONITOR;
++		return 0;
++	}
++#endif
++
+ 	if (wlan_hdd_check_mon_concurrency())
+ 		return -EINVAL;
+ 
+@@ -24183,6 +24191,119 @@ void hdd_send_update_owe_info_event(struct hdd_adapter *adapter,
   * @key_mgmt_set_pmk = Set pmk key management
   * @update_connect_params = Update connect params
   */
@@ -51,6 +66,17 @@ index ca3ab9b..e98a6e8 100644
 +		width = (int)chandef->width;
 +	}
 +
++	/*
++	 * Avoid stock qcacld-3.0 3s -ETIMEDOUT when re-setting the exact
++	 * channel already active in firmware (e.g. hcxdumptool / airodump-ng).
++	 */
++	if (freq && READ_ONCE(mon_saved_valid) &&
++	    freq == READ_ONCE(mon_saved_freq) &&
++	    cf1 == READ_ONCE(mon_saved_cfreq1) &&
++	    width == READ_ONCE(mon_saved_width)) {
++		return 0;
++	}
++
 +	rc = wlan_hdd_cfg80211_set_mon_ch(wiphy, chandef);
 +	if (rc == 0 && freq) {
 +		WRITE_ONCE(mon_saved_freq, freq);
@@ -78,17 +104,46 @@ index ca3ab9b..e98a6e8 100644
 +	}
 +	return rc;
 +}
++
++static int hdd_mon_get_chan_hook(struct wiphy *wiphy,
++				 struct wireless_dev *wdev,
++				 struct cfg80211_chan_def *chandef)
++{
++	struct ieee80211_channel *chan;
++	uint32_t freq, cf1;
++	int width;
++
++	if (!wiphy || !wdev || !chandef)
++		return -EINVAL;
++	if (wdev->iftype != NL80211_IFTYPE_MONITOR ||
++	    !READ_ONCE(mon_saved_valid))
++		return -ENODATA;
++
++	freq = READ_ONCE(mon_saved_freq);
++	cf1 = READ_ONCE(mon_saved_cfreq1);
++	width = READ_ONCE(mon_saved_width);
++	chan = ieee80211_get_channel(wiphy, (int)freq);
++	if (!chan)
++		return -ENODATA;
++
++	chandef->chan = chan;
++	chandef->width = (enum nl80211_chan_width)width;
++	chandef->center_freq1 = cf1 ? cf1 : chan->center_freq;
++	chandef->center_freq2 = 0;
++	return 0;
++}
 +#endif
 +
  static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
  	.add_virtual_intf = wlan_hdd_add_virtual_intf,
  	.del_virtual_intf = wlan_hdd_del_virtual_intf,
-@@ -24249,7 +24323,7 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+@@ -24249,7 +24370,8 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
  	.channel_switch = wlan_hdd_cfg80211_channel_switch,
  #endif
  #ifdef FEATURE_MONITOR_MODE_SUPPORT
 -	.set_monitor_channel = wlan_hdd_cfg80211_set_mon_ch,
 +	.set_monitor_channel = hdd_mon_set_chan_hook,
++	.get_channel = hdd_mon_get_chan_hook,
  #endif
  #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) || \
  	defined(CFG80211_ABORT_SCAN)
@@ -119,7 +174,7 @@ index 14aec92..b208713 100644
  		hif_disable_isr(hif_ctx);
  		hdd_wlan_shutdown();
 diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
-index a4350ef..36e7edb 100644
+index a4350ef..92bd9d6 100644
 --- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
 +++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
 @@ -71,6 +71,13 @@
@@ -136,7 +191,27 @@ index a4350ef..36e7edb 100644
  #include <linux/inetdevice.h>
  #include <net/addrconf.h>
  #include "wlan_hdd_cfg80211.h"
-@@ -4470,10 +4477,311 @@ static const struct net_device_ops wlan_drv_ops = {
+@@ -3976,6 +3983,19 @@ static int __hdd_stop(struct net_device *dev)
+ 	if (WLAN_HDD_IS_NDI(adapter))
+ 		return 0;
+ 
++#ifdef FEATURE_MONITOR_MODE_SUPPORT
++	/*
++	 * Keep the monitor vdev alive across simple iface down/up cycles
++	 * (e.g. hcxdumptool / macchanger) while staying in con_mode=4.
++	 * Full teardown happens on con_mode change in hdd_stop_present_mode().
++	 */
++	if (adapter->device_mode == QDF_MONITOR_MODE &&
++	    cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE) {
++		pr_info("MON_TEARDOWN: keeping monitor vdev alive across iface down\n");
++		return 0;
++	}
++#endif
++
+ 	/*
+ 	 * The interface is marked as down for outside world (aka kernel)
+ 	 * But the driver is pretty much alive inside. The driver needs to
+@@ -4470,10 +4490,332 @@ static const struct net_device_ops wlan_drv_ops = {
  };
  
  #ifdef FEATURE_MONITOR_MODE_SUPPORT
@@ -191,7 +266,7 @@ index a4350ef..36e7edb 100644
 +	return READ_ONCE(mon_inj_enable);
 +}
 +
-+void hdd_mon_inject_quiesce_and_reset(bool fw_alive)
++static void hdd_mon_inject_quiesce_and_reset_ex(bool fw_alive, bool clear_chan)
 +{
 +	WRITE_ONCE(mon_tx_stopping, true);
 +	if (READ_ONCE(mon_tx_q_inited)) {
@@ -207,7 +282,13 @@ index a4350ef..36e7edb 100644
 +		wma_mon_inject_reset(fw_alive);
 +	}
 +	WRITE_ONCE(mon_tx_dev, NULL);
-+	hdd_mon_clear_saved_chan();
++	if (clear_chan)
++		hdd_mon_clear_saved_chan();
++}
++
++void hdd_mon_inject_quiesce_and_reset(bool fw_alive)
++{
++	hdd_mon_inject_quiesce_and_reset_ex(fw_alive, true);
 +}
 +
 +static void hdd_mon_activate_tx_on_dev(struct net_device *dev)
@@ -259,8 +340,7 @@ index a4350ef..36e7edb 100644
 +		}
 +	} else {
 +		netif_tx_stop_all_queues(adapter->dev);
-+		netif_carrier_off(adapter->dev);
-+		hdd_mon_inject_quiesce_and_reset(true);
++		hdd_mon_inject_quiesce_and_reset_ex(true, false);
 +	}
 +	return 0;
 +}
@@ -417,10 +497,24 @@ index a4350ef..36e7edb 100644
 +
 +static int hdd_mon_open_hook(struct net_device *dev)
 +{
-+	int rc = hdd_mon_open(dev);
++	int rc;
 +	struct hdd_adapter *adapter = dev ? WLAN_HDD_GET_PRIV_PTR(dev) : NULL;
 +	struct hdd_context *hdd_ctx = adapter ? WLAN_HDD_GET_CTX(adapter) : NULL;
 +
++#if IS_ENABLED(CONFIG_IPV6)
++	/*
++	 * Suppress kernel IPv6 MLDv2/RS packets on monitor netdev so raw IPv6
++	 * frames (rtap_len=0) never loop into AF_PACKET tools like wash/tcpdump.
++	 */
++	if (dev) {
++		struct inet6_dev *idev = __in6_dev_get(dev);
++
++		if (idev)
++			idev->cnf.disable_ipv6 = 1;
++	}
++#endif
++
++	rc = hdd_mon_open(dev);
 +	if (rc == 0 && hdd_mon_inj_is_enabled()) {
 +		pr_info("MON_INJ: hdd_mon_open_hook rc=%d enable=1\n", rc);
 +		if (hdd_ctx && wlan_hdd_validate_context(hdd_ctx) == 0) {
@@ -434,9 +528,11 @@ index a4350ef..36e7edb 100644
 +
 +static int hdd_mon_stop_hook(struct net_device *dev)
 +{
-+	pr_info("MON_TEARDOWN: hdd_mon_stop_hook dev=%s\n",
-+		dev ? dev->name : "null");
-+	hdd_mon_inject_quiesce_and_reset(true);
++	bool leaving_mon = (cds_get_conparam() != QDF_GLOBAL_MONITOR_MODE);
++
++	pr_info("MON_TEARDOWN: hdd_mon_stop_hook dev=%s leaving=%d\n",
++		dev ? dev->name : "null", leaving_mon ? 1 : 0);
++	hdd_mon_inject_quiesce_and_reset_ex(true, leaving_mon);
 +	return hdd_stop(dev);
 +}
 +
@@ -451,7 +547,7 @@ index a4350ef..36e7edb 100644
  	.ndo_get_stats = hdd_get_stats,
  };
  
-@@ -8283,6 +8591,9 @@ void hdd_wlan_exit(struct hdd_context *hdd_ctx)
+@@ -8283,6 +8625,9 @@ void hdd_wlan_exit(struct hdd_context *hdd_ctx)
  	struct wiphy *wiphy = hdd_ctx->wiphy;
  
  	hdd_enter();
@@ -461,7 +557,7 @@ index a4350ef..36e7edb 100644
  
  	hdd_debugfs_ini_config_deinit(hdd_ctx);
  	hdd_debugfs_mws_coex_info_deinit(hdd_ctx);
-@@ -10441,6 +10752,9 @@ static int __hdd_psoc_idle_shutdown(struct hdd_context *hdd_ctx)
+@@ -10441,6 +10786,9 @@ static int __hdd_psoc_idle_shutdown(struct hdd_context *hdd_ctx)
  	}
  
  	osif_psoc_sync_wait_for_ops(psoc_sync);
@@ -471,7 +567,7 @@ index a4350ef..36e7edb 100644
  	errno = hdd_wlan_stop_modules(hdd_ctx, false);
  
  	osif_psoc_sync_trans_stop(psoc_sync);
-@@ -14928,6 +15242,10 @@ static void hdd_stop_present_mode(struct hdd_context *hdd_ctx,
+@@ -14928,6 +15276,10 @@ static void hdd_stop_present_mode(struct hdd_context *hdd_ctx,
  
  	switch (curr_mode) {
  	case QDF_GLOBAL_MONITOR_MODE:
@@ -525,7 +621,7 @@ index f73ac11..505e626 100644
  		WMA_LOGE("Tx Complete Cb not registered by umac");
  		return;
 diff --git a/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c b/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
-index 7e10256..4a7a0d6 100644
+index 7ae14dd..1459041 100644
 --- a/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
 +++ b/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
 @@ -81,6 +81,31 @@
@@ -560,7 +656,7 @@ index 7e10256..4a7a0d6 100644
  
  /**
   * wma_find_vdev_by_addr() - find vdev_id from mac address
-@@ -1650,6 +1675,13 @@ int wma_vdev_start_resp_handler(void *handle, uint8_t *cmd_param_info,
+@@ -1669,6 +1694,13 @@ int wma_vdev_start_resp_handler(void *handle, uint8_t *cmd_param_info,
  		return -EINVAL;
  	}
  
@@ -574,7 +670,7 @@ index 7e10256..4a7a0d6 100644
  	if (wma_is_vdev_in_ap_mode(wma, resp_event->vdev_id))
  		tgt_dfs_radar_enable(wma->pdev, 0, 0, true);
  
-@@ -2743,6 +2775,13 @@ __wma_handle_vdev_stop_rsp(wmi_vdev_stopped_event_fixed_param *resp_event)
+@@ -2762,6 +2794,13 @@ __wma_handle_vdev_stop_rsp(wmi_vdev_stopped_event_fixed_param *resp_event)
  	if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE)
  		return  QDF_STATUS_SUCCESS;
  
@@ -588,7 +684,7 @@ index 7e10256..4a7a0d6 100644
  	iface = &wma->interfaces[resp_event->vdev_id];
  
  	/* vdev in stopped state, no more waiting for key */
-@@ -2949,6 +2988,10 @@ int wma_vdev_stop_resp_handler(void *handle, uint8_t *cmd_param_info,
+@@ -2968,6 +3007,10 @@ int wma_vdev_stop_resp_handler(void *handle, uint8_t *cmd_param_info,
  	}
  
  #ifdef FEATURE_MONITOR_MODE_SUPPORT
@@ -599,7 +695,7 @@ index 7e10256..4a7a0d6 100644
  	if (wma_mon_detach_st.active &&
  	    resp_event->vdev_id == wma_mon_detach_st.vdev_id) {
  		wma_mon_complete_deferred_detach(wma, false);
-@@ -3822,6 +3865,13 @@ int wma_vdev_delete_handler(void *handle, uint8_t *cmd_param_info,
+@@ -3841,6 +3884,13 @@ int wma_vdev_delete_handler(void *handle, uint8_t *cmd_param_info,
  		return -EINVAL;
  	}
  
@@ -613,7 +709,7 @@ index 7e10256..4a7a0d6 100644
  	WMA_LOGD("%s Vdev delete resp vdev id %d", __func__, event->vdev_id);
  	req_msg = wma_find_vdev_req(wma, event->vdev_id,
  				WMA_TARGET_REQ_TYPE_VDEV_DEL, true);
-@@ -3873,6 +3923,13 @@ int wma_peer_delete_handler(void *handle, uint8_t *cmd_param_info,
+@@ -3892,6 +3942,13 @@ int wma_peer_delete_handler(void *handle, uint8_t *cmd_param_info,
  		return -EINVAL;
  	}
  
@@ -627,7 +723,7 @@ index 7e10256..4a7a0d6 100644
  	WMI_MAC_ADDR_TO_CHAR_ARRAY(&event->peer_macaddr, macaddr);
  	WMA_LOGD(FL("Peer Delete Response, vdev %d Peer %pM"),
  			event->vdev_id, macaddr);
-@@ -6736,3 +6793,671 @@ QDF_STATUS wma_set_wlm_latency_level(void *wma_ptr,
+@@ -6755,3 +6812,670 @@ QDF_STATUS wma_set_wlm_latency_level(void *wma_ptr,
  
  	return ret;
  }
@@ -640,11 +736,11 @@ index 7e10256..4a7a0d6 100644
 +#define MON_INJ_MAX_FRAME_LEN       1536U
 +#define MON_INJ_WMI_TIMEOUT_MS      250U
 +
-+/* 0 = default (STA), 1 = WMI_VDEV_TYPE_AP, 2 = WMI_VDEV_TYPE_STA */
++/* 0 = default (AP), 1 = WMI_VDEV_TYPE_AP, 2 = WMI_VDEV_TYPE_STA */
 +static unsigned int mon_inj_vdev_type;
 +module_param(mon_inj_vdev_type, uint, 0644);
 +MODULE_PARM_DESC(mon_inj_vdev_type,
-+		 "Monitor TX helper vdev type: 0=default(STA), 1=AP, 2=STA");
++		 "Monitor TX helper vdev type: 0=default(AP), 1=AP, 2=STA");
 +
 +static DEFINE_MUTEX(wma_mon_inject_mutex);
 +static DEFINE_SPINLOCK(wma_mon_nbuf_lock);
@@ -657,7 +753,7 @@ index 7e10256..4a7a0d6 100644
 +
 +static int wma_mon_inject_vdev_id = -1;
 +static int wma_mon_inject_last_vdev_id = -1;
-+static uint32_t wma_mon_inject_active_type = WMI_VDEV_TYPE_STA;
++static uint32_t wma_mon_inject_active_type = WMI_VDEV_TYPE_AP;
 +static uint8_t wma_mon_inject_mac[QDF_MAC_ADDR_SIZE] = {
 +	0x02, 0x00, 0x00, 0x11, 0x22, 0x33
 +};
@@ -691,9 +787,9 @@ index 7e10256..4a7a0d6 100644
 +
 +static uint32_t wma_mon_resolve_vdev_type(void)
 +{
-+	if (mon_inj_vdev_type == 1)
-+		return WMI_VDEV_TYPE_AP;
-+	return WMI_VDEV_TYPE_STA;
++	if (mon_inj_vdev_type == 2)
++		return WMI_VDEV_TYPE_STA;
++	return WMI_VDEV_TYPE_AP;
 +}
 +
 +static uint8_t wma_mon_freq_to_chan(uint32_t freq)
@@ -907,13 +1003,12 @@ index 7e10256..4a7a0d6 100644
 +		atomic_inc(&wma_mon_stat_fw_ok);
 +		break;
 +	case WMI_MGMT_TX_COMP_TYPE_COMPLETE_NO_ACK:
++	case WMI_MGMT_TX_COMP_TYPE_INSPECT:
++		/* WCN3990 FW reports status 2 for NO_ACK on mgmt TX */
 +		atomic_inc(&wma_mon_stat_fw_noack);
 +		break;
 +	case WMI_MGMT_TX_COMP_TYPE_DISCARD:
 +		atomic_inc(&wma_mon_stat_fw_discard);
-+		break;
-+	case WMI_MGMT_TX_COMP_TYPE_INSPECT:
-+		atomic_inc(&wma_mon_stat_fw_inspect);
 +		break;
 +	default:
 +		atomic_inc(&wma_mon_stat_fw_other);

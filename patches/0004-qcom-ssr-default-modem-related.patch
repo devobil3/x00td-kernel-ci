@@ -1,0 +1,13 @@
+diff --git a/drivers/soc/qcom/subsystem_restart.c b/drivers/soc/qcom/subsystem_restart.c
+index 2479632..0beac9c 100644
+--- a/drivers/soc/qcom/subsystem_restart.c
++++ b/drivers/soc/qcom/subsystem_restart.c
+@@ -1816,6 +1816,8 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	subsys->desc = desc;
++	if (desc->name && !strcmp(desc->name, "modem"))
++		subsys->restart_level = RESET_SUBSYS_COUPLED;
+ 	subsys->owner = desc->owner;
+ 	subsys->dev.parent = desc->dev;
+ 	subsys->dev.bus = &subsys_bus_type;

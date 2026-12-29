@@ -132,7 +132,7 @@ jobs:
           KCONFIG_CONFIG="$OUT/.config" scripts/kconfig/merge_config.sh -m -O "$OUT" "${FRAGMENTS[@]}"
           make -j"$(nproc)" O="$OUT" ARCH=arm64 LLVM=1 olddefconfig
           echo "=== Key config verification ==="
-          grep -E "^CONFIG_(SYSVIPC|NF_TABLES|NFT_COMPAT|MAC80211|ATH9K_HTC|RT2800USB|RTL8XXXU|MT76x2U|BT_HCIBTUSB|USB_ACM|USB_SERIAL_FTDI_SIO|CAN_GS_USB|SQUASHFS|CIFS|NTFS_FS)=" "$OUT/.config" || true
+          grep -E "^CONFIG_(SYSVIPC|FANOTIFY|NF_TABLES|NFT_COMPAT|MAC80211|ATH9K_HTC|RT2800USB|RTL8XXXU|R8188EU|MT76x2U|BT_HCIBTUSB|USB_ACM|USB_SERIAL_FTDI_SIO|CAN_GS_USB|CAN_PEAK_USB|SQUASHFS|CIFS|NFS_FS|NTFS_FS)=" "$OUT/.config" || true
 
       - name: Build Image.gz-dtb
         run: |

@@ -196,23 +196,54 @@ index 677cbb9..7a00ee2 100644
 +			     enum peer_debug_id_type dbg_id);
 +
  #endif /* _OL_TXRX_INTERNAL__H_ */
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_rx_monitor.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_rx_monitor.c
+index fc1b479..2609c02 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_rx_monitor.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_rx_monitor.c
+@@ -53,6 +53,18 @@ void hdd_rx_monitor_callback(ol_osif_vdev_handle context,
+ 		return;
+ 	}
+ 
++	if (!test_bit(DEVICE_IFACE_OPENED, &adapter->event_flags) ||
++	    !adapter->dev) {
++		skb = (struct sk_buff *)rxbuf;
++		while (skb) {
++			skb_next = skb->next;
++			skb->next = NULL;
++			qdf_nbuf_free(skb);
++			skb = skb_next;
++		}
++		return;
++	}
++
+ 	cpu_index = wlan_hdd_get_cpu();
+ 
+ 	/* walk the chain until all are processed */
 diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c
-index e309bee..0331a30 100644
+index e309bee..d22bcda 100644
 --- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c
 +++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c
-@@ -1382,6 +1382,10 @@ QDF_STATUS hdd_mon_rx_packet_cbk(void *context, qdf_nbuf_t rxbuf)
+@@ -1382,6 +1382,18 @@ QDF_STATUS hdd_mon_rx_packet_cbk(void *context, qdf_nbuf_t rxbuf)
  		return QDF_STATUS_E_FAILURE;
  	}
  
 +	if (!test_bit(DEVICE_IFACE_OPENED, &adapter->event_flags) ||
-+	    !adapter->dev)
-+		return QDF_STATUS_E_FAILURE;
++	    !adapter->dev) {
++		skb = (struct sk_buff *)rxbuf;
++		while (skb) {
++			skb_next = skb->next;
++			skb->next = NULL;
++			qdf_nbuf_free(skb);
++			skb = skb_next;
++		}
++		return QDF_STATUS_SUCCESS;
++	}
 +
  	cpu_index = wlan_hdd_get_cpu();
  
  	/* walk the chain until all are processed */
 diff --git a/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c b/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
-index febb4da..7e10256 100644
+index febb4da..7ae14dd 100644
 --- a/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
 +++ b/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
 @@ -762,15 +762,118 @@ wma_release_vdev_ref(struct wma_txrx_node *iface)
@@ -337,7 +368,7 @@ index febb4da..7e10256 100644
  	iface->vdev_active = false;
  }
  
-@@ -790,7 +893,8 @@ static QDF_STATUS wma_handle_vdev_detach(tp_wma_handle wma_handle,
+@@ -790,9 +893,29 @@ static QDF_STATUS wma_handle_vdev_detach(tp_wma_handle wma_handle,
  		goto out;
  	}
  
@@ -346,8 +377,29 @@ index febb4da..7e10256 100644
 +	    iface->vdev_active)
  		wma_handle_monitor_mode_vdev_detach(wma_handle, vdev_id);
  
++#ifdef FEATURE_MONITOR_MODE_SUPPORT
++	if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE &&
++	    iface->type == WMI_VDEV_TYPE_MONITOR) {
++		pr_info("MON_TEARDOWN: vdev=%u skipping FW VDEV_DELETE (WCN3990 workaround), host detach\n",
++			vdev_id);
++		status = QDF_STATUS_SUCCESS;
++		if (!generate_rsp) {
++			wma_release_vdev_ref(iface);
++			wma_cdp_vdev_detach(soc, wma_handle, vdev_id);
++			wma_vdev_deinit(iface);
++			qdf_mem_zero(iface, sizeof(*iface));
++			wma_vdev_init(iface);
++			qdf_mem_free(del_sta_self_req_param);
++			return status;
++		}
++		goto out;
++	}
++#endif
++
  	status = wmi_unified_vdev_delete_send(wma_handle->wmi_handle, vdev_id);
-@@ -929,6 +1033,10 @@ void wma_release_pending_vdev_refs(void)
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		WMA_LOGE("Unable to remove an interface");
+@@ -929,6 +1052,10 @@ void wma_release_pending_vdev_refs(void)
  	int i;
  	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
  
@@ -358,7 +410,7 @@ index febb4da..7e10256 100644
  	/* validate the wma_handle */
  	if (!wma) {
  		WMA_LOGE("%s: Invalid wma handle", __func__);
-@@ -1044,6 +1152,40 @@ QDF_STATUS wma_vdev_detach(tp_wma_handle wma_handle,
+@@ -1044,6 +1171,40 @@ QDF_STATUS wma_vdev_detach(tp_wma_handle wma_handle,
  	}
  	iface->is_del_sta_defered = false;
  
@@ -399,7 +451,7 @@ index febb4da..7e10256 100644
  	if (wma_vdev_uses_self_peer(iface->type, iface->sub_type)) {
  		status = wma_self_peer_remove(wma_handle,
  					pdel_sta_self_req_param, generateRsp);
-@@ -2806,6 +2948,14 @@ int wma_vdev_stop_resp_handler(void *handle, uint8_t *cmd_param_info,
+@@ -2806,6 +2967,14 @@ int wma_vdev_stop_resp_handler(void *handle, uint8_t *cmd_param_info,
  		return -EINVAL;
  	}
  
