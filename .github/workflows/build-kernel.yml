@@ -178,36 +178,38 @@ jobs:
           cp "$DIST/Image.gz-dtb" "$AK3/"
 
           # Replace upstream sample ramdisk script with safe kernel-only split_boot/flash_boot
-          cat <<'EOF' > "$AK3/anykernel.sh"
-### AnyKernel3 Ramdisk Mod Script (Kernel-only for X00TD)
-properties() { '
-kernel.string=X00TD Custom (${{ inputs.config_profile }}-${KERNEL_SHORT})
-do.devicecheck=1
-do.modules=0
-do.systemless=1
-do.cleanup=1
-do.cleanuponabort=0
-device.name1=X00TD
-device.name2=X00T
-device.name3=ASUS_X00TD
-device.name4=ASUS_X00T
-device.name5=
-supported.versions=
-supported.patchlevels=
-supported.vendorpatchlevels=
-'; }
+          python3 - "$AK3/anykernel.sh" "${{ inputs.config_profile }}" "${KERNEL_SHORT}" <<'PY'
+          import sys
+          out, prof, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          open(out, "w").write(f"""### AnyKernel3 Ramdisk Mod Script (Kernel-only for X00TD)
+          properties() {{ '
+          kernel.string=X00TD Custom ({prof}-{sha})
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=X00TD
+          device.name2=X00T
+          device.name3=ASUS_X00TD
+          device.name4=ASUS_X00T
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }}
 
-BLOCK=/dev/block/bootdevice/by-name/boot;
-IS_SLOT_DEVICE=0;
-RAMDISK_COMPRESSION=auto;
-PATCH_VBMETA_FLAG=auto;
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
 
-. tools/ak3-core.sh;
+          . tools/ak3-core.sh;
 
-split_boot;
-flash_boot;
-EOF
-          sed -i "s|\${{ inputs.config_profile }}|${{ inputs.config_profile }}|g; s|\${KERNEL_SHORT}|${KERNEL_SHORT}|g" "$AK3/anykernel.sh"
+          split_boot;
+          flash_boot;
+          """.replace("\n          ", "\n"))
+          PY
           rm -rf "$AK3/ramdisk" "$AK3/patch"
 
           ZIP_NAME="AnyKernel3-X00TD-${{ inputs.config_profile }}-${KERNEL_SHORT}.zip"
