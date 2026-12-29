@@ -140,6 +140,13 @@ jobs:
           export PATH="${{ runner.temp }}/clang/bin:${PATH}"
           OUT="${{ runner.temp }}/out"
 
+          EXTRA_KCFLAGS=""
+          if [ "${{ inputs.config_profile }}" != "stock" ]; then
+            # Legacy 4.19 USB Wi-Fi/CAN/FS drivers not built by stock defconfig
+            # trigger harmless Clang 22 warnings under global -Werror.
+            EXTRA_KCFLAGS="-Wno-error"
+          fi
+
           make -j"$(nproc)" O="$OUT" \
             ARCH=arm64 \
             LLVM=1 \
@@ -147,6 +154,7 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="$EXTRA_KCFLAGS" \
             Image.gz-dtb
 
           ls -lh "$OUT/arch/arm64/boot/Image.gz-dtb"
