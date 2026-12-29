@@ -1,8 +1,8 @@
 diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
-index ca3ab9b..aaf8b73 100644
+index ca3ab9b..0f1d32e 100644
 --- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
 +++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
-@@ -24183,10 +24183,88 @@ void hdd_send_update_owe_info_event(struct hdd_adapter *adapter,
+@@ -24183,10 +24183,89 @@ void hdd_send_update_owe_info_event(struct hdd_adapter *adapter,
   * @key_mgmt_set_pmk = Set pmk key management
   * @update_connect_params = Update connect params
   */
@@ -13,6 +13,9 @@ index ca3ab9b..aaf8b73 100644
 +
 +extern void hdd_mon_schedule_con_mode(int mode);
 +extern bool hdd_mon_inj_is_enabled(void);
++uint32_t hdd_mon_get_saved_freq(void);
++uint32_t hdd_mon_get_saved_cfreq1(void);
++int hdd_mon_get_saved_width(void);
 +
 +uint32_t hdd_mon_get_saved_freq(void)
 +{
@@ -58,7 +61,6 @@ index ca3ab9b..aaf8b73 100644
 +static int hdd_mon_change_iface_hook(struct wiphy *wiphy,
 +				     struct net_device *ndev,
 +				     enum nl80211_iftype type,
-+				     u32 *flags,
 +				     struct vif_params *params)
 +{
 +	if (hdd_mon_inj_is_enabled()) {
@@ -75,8 +77,7 @@ index ca3ab9b..aaf8b73 100644
 +			return 0;
 +		}
 +	}
-+	return wlan_hdd_cfg80211_change_iface(wiphy, ndev, type, flags,
-+					      params);
++	return wlan_hdd_cfg80211_change_iface(wiphy, ndev, type, params);
 +}
 +#endif
 +
@@ -91,7 +92,7 @@ index ca3ab9b..aaf8b73 100644
  	.change_station = wlan_hdd_change_station,
  	.start_ap = wlan_hdd_cfg80211_start_ap,
  	.change_beacon = wlan_hdd_cfg80211_change_beacon,
-@@ -24249,7 +24327,7 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+@@ -24249,7 +24328,7 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
  	.channel_switch = wlan_hdd_cfg80211_channel_switch,
  #endif
  #ifdef FEATURE_MONITOR_MODE_SUPPORT
@@ -101,7 +102,7 @@ index ca3ab9b..aaf8b73 100644
  #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) || \
  	defined(CFG80211_ABORT_SCAN)
 diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
-index a4350ef..314993b 100644
+index a4350ef..d641c3b 100644
 --- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
 +++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
 @@ -71,6 +71,11 @@
@@ -116,7 +117,7 @@ index a4350ef..314993b 100644
  #include <linux/inetdevice.h>
  #include <net/addrconf.h>
  #include "wlan_hdd_cfg80211.h"
-@@ -4470,10 +4475,212 @@ static const struct net_device_ops wlan_drv_ops = {
+@@ -4470,10 +4475,214 @@ static const struct net_device_ops wlan_drv_ops = {
  };
  
  #ifdef FEATURE_MONITOR_MODE_SUPPORT
@@ -132,6 +133,8 @@ index a4350ef..314993b 100644
 +extern void wma_mon_inject_reset(void);
 +extern bool wma_mon_inject_has_activity(void);
 +extern void wma_mon_inject_set_mac(const uint8_t *mac);
++bool hdd_mon_inj_is_enabled(void);
++void hdd_mon_schedule_con_mode(int mode);
 +QDF_STATUS hdd_abort_mac_scan_all_adapters(struct hdd_context *hdd_ctx);
 +
 +/* Opt-in safety switch: default 0 (behaves identically to stock driver) */
@@ -332,7 +335,7 @@ index a4350ef..314993b 100644
  	.ndo_get_stats = hdd_get_stats,
  };
  
-@@ -14928,6 +15135,9 @@ static void hdd_stop_present_mode(struct hdd_context *hdd_ctx,
+@@ -14928,6 +15137,9 @@ static void hdd_stop_present_mode(struct hdd_context *hdd_ctx,
  
  	switch (curr_mode) {
  	case QDF_GLOBAL_MONITOR_MODE:
@@ -342,7 +345,7 @@ index a4350ef..314993b 100644
  		hdd_info("Release wakelock for monitor mode!");
  		qdf_wake_lock_release(&hdd_ctx->monitor_mode_wakelock,
  				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE);
-@@ -16853,3 +17063,28 @@ static const struct kernel_param_ops timer_multiplier_ops = {
+@@ -16853,3 +17065,28 @@ static const struct kernel_param_ops timer_multiplier_ops = {
  
  module_param_cb(timer_multiplier, &timer_multiplier_ops, NULL, 0644);
  
@@ -416,10 +419,10 @@ index f73ac11..deab2d4 100644
  		WMA_LOGE("Tx Complete Cb not registered by umac");
  		return;
 diff --git a/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c b/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
-index febb4da..f8da2f1 100644
+index febb4da..03cfc19 100644
 --- a/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
 +++ b/drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
-@@ -81,6 +81,17 @@
+@@ -81,6 +81,26 @@
  #include "wlan_mlme_public_struct.h"
  #include "wlan_mlme_api.h"
  #include "wlan_mlme_main.h"
@@ -433,11 +436,20 @@ index febb4da..f8da2f1 100644
 +#include <linux/spinlock.h>
 +
 +static bool wma_mon_inject_is_helper_vdev(uint8_t vdev_id);
++bool wma_mon_inject_is_desc_id(uint32_t desc_id);
++void wma_mon_inject_prepare(void);
++void wma_mon_inject_set_mac(const uint8_t *mac);
++bool wma_mon_inject_handle_compl(tp_wma_handle wma, uint32_t desc_id,
++				 uint32_t status);
++bool wma_mon_inject_has_activity(void);
++void wma_mon_inject_reset(void);
++int wma_mon_inject_raw_frame(const uint8_t *frame_data, size_t frame_len,
++			     uint32_t freq, uint32_t cfreq1, int width);
 +#endif
  
  /**
   * wma_find_vdev_by_addr() - find vdev_id from mac address
-@@ -1508,6 +1519,11 @@ int wma_vdev_start_resp_handler(void *handle, uint8_t *cmd_param_info,
+@@ -1508,6 +1528,11 @@ int wma_vdev_start_resp_handler(void *handle, uint8_t *cmd_param_info,
  		return -EINVAL;
  	}
  
@@ -449,7 +461,7 @@ index febb4da..f8da2f1 100644
  	if (wma_is_vdev_in_ap_mode(wma, resp_event->vdev_id))
  		tgt_dfs_radar_enable(wma->pdev, 0, 0, true);
  
-@@ -2601,6 +2617,11 @@ __wma_handle_vdev_stop_rsp(wmi_vdev_stopped_event_fixed_param *resp_event)
+@@ -2601,6 +2626,11 @@ __wma_handle_vdev_stop_rsp(wmi_vdev_stopped_event_fixed_param *resp_event)
  	if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE)
  		return  QDF_STATUS_SUCCESS;
  
@@ -461,7 +473,7 @@ index febb4da..f8da2f1 100644
  	iface = &wma->interfaces[resp_event->vdev_id];
  
  	/* vdev in stopped state, no more waiting for key */
-@@ -6586,3 +6607,574 @@ QDF_STATUS wma_set_wlm_latency_level(void *wma_ptr,
+@@ -6586,3 +6616,574 @@ QDF_STATUS wma_set_wlm_latency_level(void *wma_ptr,
  
  	return ret;
  }

@@ -52,18 +52,25 @@ jobs:
             flex git libelf-dev libssl-dev lz4 python3 rsync unzip zip zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Cache Android Clang
+      - name: Restore Android Clang cache
         id: cache-clang
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/clang
-          key: aosp-clang-${{ hashFiles('.github/workflows/build-kernel.yml') }}-${{ inputs.clang_url }}
+          key: aosp-clang-${{ inputs.clang_url }}
 
       - name: Download Android Clang
         if: steps.cache-clang.outputs.cache-hit != 'true'
         run: |
           mkdir -p "${{ runner.temp }}/clang"
           curl -fSL "${{ inputs.clang_url }}" | tar -xz -C "${{ runner.temp }}/clang"
+
+      - name: Save Android Clang cache
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/clang
+          key: ${{ steps.cache-clang.outputs.cache-primary-key }}
 
       - name: Verify toolchain
         run: |
