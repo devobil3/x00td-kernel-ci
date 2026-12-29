@@ -1,0 +1,191 @@
+name: Build X00TD Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: 'Commit or branch of LineageOS/android_kernel_asus_sdm660'
+        required: true
+        default: '796bb6ddc67d9595400670a1949b51d3e2770b80'
+        type: string
+      config_profile:
+        description: 'Config fragment profile'
+        required: true
+        default: 'stock'
+        type: choice
+        options:
+          - stock
+          - usb-wifi
+      apply_patches:
+        description: 'Apply patches/*.patch in lexical order'
+        required: true
+        default: false
+        type: boolean
+      package_anykernel:
+        description: 'Package AnyKernel3 flashable zip'
+        required: true
+        default: true
+        type: boolean
+      clang_url:
+        description: 'Prebuilt Android Clang tarball URL'
+        required: true
+        default: 'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-prebuilts/clang-r596125.tar.gz'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl device-tree-compiler \
+            flex git libelf-dev libssl-dev lz4 python3 rsync unzip zip zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Cache Android Clang
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/clang
+          key: aosp-clang-${{ hashFiles('.github/workflows/build-kernel.yml') }}-${{ inputs.clang_url }}
+
+      - name: Download Android Clang
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/clang"
+          curl -fSL "${{ inputs.clang_url }}" | tar -xz -C "${{ runner.temp }}/clang"
+
+      - name: Verify toolchain
+        run: |
+          "${{ runner.temp }}/clang/bin/clang" --version
+
+      - name: Fetch kernel source at exact ref
+        run: |
+          mkdir -p "${{ runner.temp }}/kernel"
+          cd "${{ runner.temp }}/kernel"
+          git init
+          git remote add origin https://github.com/LineageOS/android_kernel_asus_sdm660.git
+          git fetch --depth 1 origin "${{ inputs.kernel_ref }}"
+          git checkout --detach FETCH_HEAD
+          echo "KERNEL_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "KERNEL_SHORT=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+
+      - name: Apply patches (optional)
+        if: inputs.apply_patches
+        run: |
+          cd "${{ runner.temp }}/kernel"
+          shopt -s nullglob
+          patches=( "${GITHUB_WORKSPACE}"/patches/*.patch )
+          if [ ${#patches[@]} -eq 0 ]; then
+            echo "No patch files found in patches/"
+            exit 0
+          fi
+          for p in "${patches[@]}"; do
+            echo "Applying $(basename "$p")"
+            git apply --verbose "$p"
+          done
+
+      - name: Configure kernel
+        run: |
+          cd "${{ runner.temp }}/kernel"
+          export PATH="${{ runner.temp }}/clang/bin:${PATH}"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          OUT="${{ runner.temp }}/out"
+          mkdir -p "$OUT"
+
+          FRAGMENTS=(
+            arch/arm64/configs/vendor/sdm660-perf_defconfig
+            arch/arm64/configs/vendor/common.config
+            arch/arm64/configs/vendor/debugfs.config
+            arch/arm64/configs/vendor/X00TD.config
+          )
+
+          if [ "${{ inputs.config_profile }}" != "stock" ]; then
+            FRAG="${GITHUB_WORKSPACE}/configs/${{ inputs.config_profile }}.config"
+            if [ ! -f "$FRAG" ]; then
+              echo "Missing config fragment: $FRAG"
+              exit 1
+            fi
+            FRAGMENTS+=( "$FRAG" )
+          fi
+
+          # Produce merged .config cleanly
+          KCONFIG_CONFIG="$OUT/.config" scripts/kconfig/merge_config.sh -m -O "$OUT" "${FRAGMENTS[@]}"
+          make -j"$(nproc)" O="$OUT" ARCH=arm64 LLVM=1 olddefconfig
+
+      - name: Build Image.gz-dtb
+        run: |
+          cd "${{ runner.temp }}/kernel"
+          export PATH="${{ runner.temp }}/clang/bin:${PATH}"
+          OUT="${{ runner.temp }}/out"
+
+          make -j"$(nproc)" O="$OUT" \
+            ARCH=arm64 \
+            LLVM=1 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            Image.gz-dtb
+
+          ls -lh "$OUT/arch/arm64/boot/Image.gz-dtb"
+
+      - name: Prepare output artifacts
+        run: |
+          OUT="${{ runner.temp }}/out"
+          DIST="${{ runner.temp }}/dist"
+          mkdir -p "$DIST"
+          cp "$OUT/arch/arm64/boot/Image.gz-dtb" "$DIST/"
+          cp "$OUT/.config" "$DIST/final.config"
+          {
+            echo "kernel_repo=LineageOS/android_kernel_asus_sdm660"
+            echo "kernel_sha=${KERNEL_SHA}"
+            echo "config_profile=${{ inputs.config_profile }}"
+            echo "apply_patches=${{ inputs.apply_patches }}"
+            echo "clang_url=${{ inputs.clang_url }}"
+            echo "build_date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            sha256sum "$DIST/Image.gz-dtb"
+          } > "$DIST/build-info.txt"
+
+      - name: Package AnyKernel3 zip (optional)
+        if: inputs.package_anykernel
+        run: |
+          DIST="${{ runner.temp }}/dist"
+          AK3="${{ runner.temp }}/AnyKernel3"
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git "$AK3"
+          rm -rf "$AK3/.git" "$AK3/.github" "$AK3/README.md" "$AK3/LICENSE"
+          cp "$DIST/Image.gz-dtb" "$AK3/"
+
+          sed -i \
+            -e "s/^kernel.string=.*/kernel.string=X00TD Custom (${{ inputs.config_profile }}-${KERNEL_SHORT})/" \
+            -e "s/^device.name1=.*/device.name1=X00TD/" \
+            -e "s/^device.name2=.*/device.name2=X00T/" \
+            -e "s/^device.name3=.*/device.name3=ASUS_X00TD/" \
+            -e "s/^device.name4=.*/device.name4=ASUS_X00T/" \
+            -e "s/^device.name5=.*/device.name5=/" \
+            -e "s|^BLOCK=.*|BLOCK=/dev/block/bootdevice/by-name/boot;|" \
+            -e "s|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=0;|" \
+            -e "s|^RAMDISK_COMPRESSION=.*|RAMDISK_COMPRESSION=auto;|" \
+            "$AK3/anykernel.sh"
+
+          ZIP_NAME="AnyKernel3-X00TD-${{ inputs.config_profile }}-${KERNEL_SHORT}.zip"
+          (cd "$AK3" && zip -r9 "$DIST/$ZIP_NAME" .)
+          ls -lh "$DIST/$ZIP_NAME"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: x00td-kernel-${{ inputs.config_profile }}-${{ env.KERNEL_SHORT }}
+          path: ${{ runner.temp }}/dist/*
+          retention-days: 30

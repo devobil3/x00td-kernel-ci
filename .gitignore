@@ -1,0 +1,8 @@
+backups/
+out/
+kernel/
+clang/
+*.img
+*.zip
+.env
+*.token
