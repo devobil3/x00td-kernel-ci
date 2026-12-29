@@ -16,6 +16,7 @@ on:
         options:
           - stock
           - usb-wifi
+          - kali-nethunter
       apply_patches:
         description: 'Apply patches/*.patch in lexical order'
         required: true
@@ -130,6 +131,8 @@ jobs:
           # Produce merged .config cleanly
           KCONFIG_CONFIG="$OUT/.config" scripts/kconfig/merge_config.sh -m -O "$OUT" "${FRAGMENTS[@]}"
           make -j"$(nproc)" O="$OUT" ARCH=arm64 LLVM=1 olddefconfig
+          echo "=== Key config verification ==="
+          grep -E "^CONFIG_(SYSVIPC|NF_TABLES|NFT_COMPAT|MAC80211|ATH9K_HTC|RT2800USB|RTL8XXXU|MT76x2U|BT_HCIBTUSB|USB_ACM|USB_SERIAL_FTDI_SIO|CAN_GS_USB|SQUASHFS|CIFS|NTFS_FS)=" "$OUT/.config" || true
 
       - name: Build Image.gz-dtb
         run: |
@@ -174,17 +177,38 @@ jobs:
           rm -rf "$AK3/.git" "$AK3/.github" "$AK3/README.md" "$AK3/LICENSE"
           cp "$DIST/Image.gz-dtb" "$AK3/"
 
-          sed -i \
-            -e "s/^kernel.string=.*/kernel.string=X00TD Custom (${{ inputs.config_profile }}-${KERNEL_SHORT})/" \
-            -e "s/^device.name1=.*/device.name1=X00TD/" \
-            -e "s/^device.name2=.*/device.name2=X00T/" \
-            -e "s/^device.name3=.*/device.name3=ASUS_X00TD/" \
-            -e "s/^device.name4=.*/device.name4=ASUS_X00T/" \
-            -e "s/^device.name5=.*/device.name5=/" \
-            -e "s|^BLOCK=.*|BLOCK=/dev/block/bootdevice/by-name/boot;|" \
-            -e "s|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=0;|" \
-            -e "s|^RAMDISK_COMPRESSION=.*|RAMDISK_COMPRESSION=auto;|" \
-            "$AK3/anykernel.sh"
+          # Replace upstream sample ramdisk script with safe kernel-only split_boot/flash_boot
+          cat <<'EOF' > "$AK3/anykernel.sh"
+### AnyKernel3 Ramdisk Mod Script (Kernel-only for X00TD)
+properties() { '
+kernel.string=X00TD Custom (${{ inputs.config_profile }}-${KERNEL_SHORT})
+do.devicecheck=1
+do.modules=0
+do.systemless=1
+do.cleanup=1
+do.cleanuponabort=0
+device.name1=X00TD
+device.name2=X00T
+device.name3=ASUS_X00TD
+device.name4=ASUS_X00T
+device.name5=
+supported.versions=
+supported.patchlevels=
+supported.vendorpatchlevels=
+'; }
+
+BLOCK=/dev/block/bootdevice/by-name/boot;
+IS_SLOT_DEVICE=0;
+RAMDISK_COMPRESSION=auto;
+PATCH_VBMETA_FLAG=auto;
+
+. tools/ak3-core.sh;
+
+split_boot;
+flash_boot;
+EOF
+          sed -i "s|\${{ inputs.config_profile }}|${{ inputs.config_profile }}|g; s|\${KERNEL_SHORT}|${KERNEL_SHORT}|g" "$AK3/anykernel.sh"
+          rm -rf "$AK3/ramdisk" "$AK3/patch"
 
           ZIP_NAME="AnyKernel3-X00TD-${{ inputs.config_profile }}-${KERNEL_SHORT}.zip"
           (cd "$AK3" && zip -r9 "$DIST/$ZIP_NAME" .)
