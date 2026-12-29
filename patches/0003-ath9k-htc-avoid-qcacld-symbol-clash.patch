@@ -1,0 +1,16 @@
+diff --git a/drivers/net/wireless/ath/ath9k/htc_hst.h b/drivers/net/wireless/ath/ath9k/htc_hst.h
+index 06474cc..c77f6a4 100644
+--- a/drivers/net/wireless/ath/ath9k/htc_hst.h
++++ b/drivers/net/wireless/ath/ath9k/htc_hst.h
+@@ -202,6 +202,11 @@ struct htc_comp_msg {
+ 	__be16 msg_id;
+ } __packed;
+ 
++/* Avoid link collision with built-in qcacld-3.0 (qca-wifi-host-cmn/htc) */
++#define htc_connect_service ath9k_htc_connect_service
++#define htc_start ath9k_htc_start
++#define htc_stop ath9k_htc_stop
++
+ int htc_init(struct htc_target *target);
+ int htc_connect_service(struct htc_target *target,
+ 			  struct htc_service_connreq *service_connreq,
