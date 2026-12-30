@@ -23,6 +23,19 @@ index 3f8c655..47589ba 100644
  	select WIRELESS_EXT
  	select WEXT_PRIV
  	select LIB80211
+diff --git a/fs/nfs/read.c b/fs/nfs/read.c
+index afd447a..09d5c28 100644
+--- a/fs/nfs/read.c
++++ b/fs/nfs/read.c
+@@ -354,7 +354,7 @@ struct nfs_readdesc {
+ };
+ 
+ static int
+-readpage_async_filler(struct file *data, struct page *page)
++readpage_async_filler(void *data, struct page *page)
+ {
+ 	struct nfs_readdesc *desc = (struct nfs_readdesc *)data;
+ 	struct nfs_page *new;
 diff --git a/fs/notify/fanotify/fanotify.c b/fs/notify/fanotify/fanotify.c
 index 139e5a3..28552f8 100644
 --- a/fs/notify/fanotify/fanotify.c
