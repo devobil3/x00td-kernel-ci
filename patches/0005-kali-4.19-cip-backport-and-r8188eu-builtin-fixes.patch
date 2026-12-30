@@ -23,6 +23,18 @@ index 3f8c655..47589ba 100644
  	select WIRELESS_EXT
  	select WEXT_PRIV
  	select LIB80211
+diff --git a/drivers/staging/rtl8188eu/include/rtw_efuse.h b/drivers/staging/rtl8188eu/include/rtw_efuse.h
+index 3ec5376..e5a401c 100644
+--- a/drivers/staging/rtl8188eu/include/rtw_efuse.h
++++ b/drivers/staging/rtl8188eu/include/rtw_efuse.h
+@@ -82,6 +82,7 @@ u8 efuse_OneByteWrite(struct adapter *adapter, u16 addr, u8 data);
+ 
+ void efuse_ReadEFuse(struct adapter *Adapter, u8 efuseType, u16 _offset,
+ 		u16 _size_byte, u8 *pbuf);
++#define efuse_power_switch rtw88eu_efuse_power_switch
+ void efuse_power_switch(struct adapter *adapt, u8 write, u8  pwrstate);
+ int Efuse_PgPacketRead(struct adapter *adapt, u8 offset, u8 *data);
+ bool Efuse_PgPacketWrite(struct adapter *adapter, u8 offset, u8 word, u8 *data);
 diff --git a/fs/nfs/read.c b/fs/nfs/read.c
 index afd447a..09d5c28 100644
 --- a/fs/nfs/read.c
